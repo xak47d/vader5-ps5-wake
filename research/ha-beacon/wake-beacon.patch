@@ -1,0 +1,629 @@
+diff --git i/telink/controller/beacon.c w/telink/controller/beacon.c
+new file mode 100644
+index 00000000..1d27d39f
+--- /dev/null
++++ w/telink/controller/beacon.c
+@@ -0,0 +1,141 @@
++/* Wake signal over Bluetooth LE advertisements. */
++#include <string.h>
++#include "driver.h"
++#include "beacon.h"
++#include "radio.h"
++#include "reports.h"
++#include "settings.h"
++
++enum {
++    /* Holding Home switches the controller off, so only a tap counts. */
++    TAP_US = 1500 * 1000,
++    /* A receiver that has power gets this long to answer first. */
++    GRACE_US = 1000 * 1000,
++    /* Under four seconds in all: a BTHome host takes a packet ID it has
++     * already seen for a new press after that. */
++    INTERVAL_US = 100 * 1000,
++    BEACON_COUNT = 30,
++    /* Settling and the longest advertisement take under 500 us. */
++    SEND_TIMEOUT_US = 1000
++};
++
++/* The advertising channels and their frequencies in MHz above 2400. */
++static const struct {
++    u8 number;
++    s8 frequency;
++} adv_channels[] = {{37, 2}, {38, 26}, {39, 80}};
++
++typedef enum { HOME_UP, HOME_DOWN, HOME_IGNORED, BEACON_WAIT, BEACON_ACTIVE } BeaconPhase;
++
++static BeaconPhase beacon_phase;
++static u8 beacons_left;
++static u32 beacon_tick;
++
++enum { ADV_NONCONN_IND = 2, ADV_TX_RANDOM = BIT(6), ADV_HEADER_SIZE = 2 };
++enum { AD_FLAGS = 1, AD_NAME = 9, AD_SERVICE_DATA = 0x16 };
++/* BTHome version 2, not encrypted, sent on an event. */
++enum { BTHOME_UUID_LO = 0xd2, BTHOME_UUID_HI = 0xfc, BTHOME_INFO = 0x44 };
++enum { BTHOME_PACKET_ID = 0, BTHOME_BUTTON = 0x3a, BTHOME_PRESS = 1 };
++
++typedef struct {
++    u32 dma_length;
++    u8 header, length;
++    u8 address[6];
++    u8 flags[3];
++    u8 service[5], packet_tag, packet_id, button[2];
++    u8 name_length, name_type, name[11];
++} Advertisement;
++STATIC_ASSERT(advertisement_size, sizeof(Advertisement) == 4 + ADV_HEADER_SIZE + 6 + 25);
++
++static Advertisement beacon _attribute_aligned_(4) = {
++    .dma_length = sizeof(Advertisement) - 4,
++    .header = ADV_NONCONN_IND | ADV_TX_RANDOM,
++    .length = sizeof(Advertisement) - 4 - ADV_HEADER_SIZE,
++    /* The low four bytes are the controller's ID. The two high bits of the
++     * last byte mark a static random address. */
++    .address = {0, 0, 0, 0, 0x5f, 0xc5},
++    .flags = {2, AD_FLAGS, 6},
++    .service = {8, AD_SERVICE_DATA, BTHOME_UUID_LO, BTHOME_UUID_HI, BTHOME_INFO},
++    .packet_tag = BTHOME_PACKET_ID,
++    .button = {BTHOME_BUTTON, BTHOME_PRESS},
++    .name_length = 12,
++    .name_type = AD_NAME,
++    .name = {'V', 'a', 'd', 'e', 'r', ' ', '5', ' ', 'P', 'r', 'o'},
++};
++
++static void enter(BeaconPhase phase)
++{
++    beacon_phase = phase;
++    beacon_tick = clock_time();
++}
++
++/* A host may ignore a signal that equals the last one it heard, even hours
++ * later, so the count must not start at the same value after every start. */
++void init_beacon(void)
++{
++    beacon.packet_id = rand();
++}
++
++/* Called on every pass, whether or not the radio is free. */
++int beacon_due(int searching)
++{
++    const int home = home_held();
++    if (!searching) {
++        beacon_phase = home ? HOME_IGNORED : HOME_UP;
++        return 0;
++    }
++    if (home) {
++        if (beacon_phase == HOME_DOWN) {
++            if (clock_time_exceed(beacon_tick, TAP_US))
++                beacon_phase = HOME_IGNORED;
++        } else if (beacon_phase != HOME_IGNORED)
++            enter(HOME_DOWN);
++        return 0;
++    }
++    if (beacon_phase == HOME_DOWN) {
++        enter(BEACON_WAIT);
++    } else if (beacon_phase == HOME_IGNORED) {
++        beacon_phase = HOME_UP;
++    } else if (beacon_phase == BEACON_WAIT) {
++        if (clock_time_exceed(beacon_tick, GRACE_US)) {
++            beacon_phase = BEACON_ACTIVE;
++            beacons_left = BEACON_COUNT;
++            ++beacon.packet_id;
++        }
++    }
++    return beacon_phase == BEACON_ACTIVE && clock_time_exceed(beacon_tick, INTERVAL_US);
++}
++
++/* The interrupt handler would take the end of this transmission for the end
++ * of a data frame and start listening. Keep it out until the status is clear. */
++static void advertise(u8 number, s8 frequency)
++{
++    u8 irq = irq_disable();
++    rf_set_tx_rx_off();
++    /* rf_set_ble_channel() picks the frequency through a register that the
++     * chip ignores once rf_set_channel() has set one directly. */
++    RF_WHITENING_CHANNEL = number;
++    rf_set_channel(frequency, 0);
++    CLEAR_ALL_RFIRQ_STATUS;
++    u32 start = clock_time();
++    rf_start_stx(&beacon, start);
++    while (!rf_tx_finish() && !clock_time_exceed(start, SEND_TIMEOUT_US))
++        ;
++    rf_set_tx_rx_off_auto_mode();
++    CLEAR_ALL_RFIRQ_STATUS;
++    irq_restore(irq);
++}
++
++/* The caller has taken the radio from the transmit timer. */
++void send_beacon(void)
++{
++    memcpy(beacon.address, &tx_settings.id, sizeof tx_settings.id);
++    use_ble_mode();
++    rf_set_power_level_index(tx_settings.tx_power);
++    for (u32 i = 0; i < sizeof adv_channels / sizeof *adv_channels; i++)
++        advertise(adv_channels[i].number, adv_channels[i].frequency);
++    use_data_mode();
++    beacon_tick = clock_time();
++    if (!--beacons_left)
++        beacon_phase = HOME_UP;
++}
+diff --git i/telink/controller/beacon.h w/telink/controller/beacon.h
+new file mode 100644
+index 00000000..9dbdc711
+--- /dev/null
++++ w/telink/controller/beacon.h
+@@ -0,0 +1,12 @@
++#ifndef F5_BEACON_H
++#define F5_BEACON_H
++#include "platform.h"
++
++/* The wake signal: a tap of Home while the receiver is out of reach sends a
++ * short series of Bluetooth LE advertisements. A receiver without power, on a
++ * console that is off, cannot be woken over its own link. */
++void init_beacon(void);
++int beacon_due(int searching);
++void send_beacon(void);
++
++#endif
+diff --git i/telink/controller/entry.c w/telink/controller/entry.c
+index dbd7a7f7..b2cd3d70 100644
+--- i/telink/controller/entry.c
++++ w/telink/controller/entry.c
+@@ -1,6 +1,7 @@
+ /* Controller startup and pairing mode. */
+ #include "boot.h"
+ #include "link.h"
++#include "beacon.h"
+ #include "radio.h"
+ #include "cycle.h"
+ #include "host.h"
+@@ -19,6 +20,7 @@ static void init_io(void)
+ {
+     radio_init();
+     init_link();
++    init_beacon();
+     timer0_set_mode(TIMER_MODE_SYSCLK, 0, SYSTEM_CLOCK_HZ / 1000);
+     timer_start(TIMER0);
+     setup_usb();
+diff --git i/telink/controller/link.c w/telink/controller/link.c
+index c0271cf3..6793ec20 100644
+--- i/telink/controller/link.c
++++ w/telink/controller/link.c
+@@ -2,6 +2,7 @@
+ #include <string.h>
+ #include "driver.h"
+ #include "link.h"
++#include "beacon.h"
+ #include "channels.h"
+ #include "radio.h"
+ #include "cycle.h"
+@@ -206,9 +207,25 @@ static void prepare_pair(void)
+     irq_restore(irq);
+ }
+ 
++/* Without a published frame the timer leaves the radio alone, and the next
++ * prepare_frame() sets the access code and the power again. */
++static int take_radio(void)
++{
++    u8 irq = irq_disable();
++    const int idle = transmit_state == TX_IDLE;
++    if (idle)
++        rf_tx_source = NULL;
++    irq_restore(irq);
++    return idle;
++}
++
+ void service_tx(void)
+ {
+     power_tick();
++    if (beacon_due(radio_link_state == LINK_PAIRED && !peer_synced) && take_radio()) {
++        send_beacon();
++        return;
++    }
+     if (transmit_state == TX_IDLE) {
+         if (radio_link_state <= LINK_PAIRING)
+             prepare_pair();
+diff --git i/telink/controller/radio.c w/telink/controller/radio.c
+index 3643f00f..78504e6f 100644
+--- i/telink/controller/radio.c
++++ w/telink/controller/radio.c
+@@ -10,17 +10,58 @@ enum { PREAMBLE_LENGTH = 4, SYNC_THRESHOLD = 38 };
+ volatile u32 rx_window = UNPAIRED_RX_WAIT_US;
+ RxBuffer receive_buffer _attribute_aligned_(4);
+ 
+-_attribute_ram_code_sec_ void radio_init(void)
++/* What only one of the two radio modes sets, or their helpers. The SDK expects
++ * to stay in one mode, so its mode functions leave these to the reset values.
++ * In order: whitening, an unnamed mode byte, the BLE channel that seeds the
++ * whitening, the receiver's threshold, the CRC's start value and three
++ * analog settings of the 2M mode. */
++static const u16 mode_registers[] = {0x401, 0x403, 0x40d,  0x422,  0x424, 0x425,
++                                     0x426, 0x427, 0x122a, 0x122c, 0x122d};
++enum { MODE_REGISTERS = sizeof mode_registers / sizeof *mode_registers };
++static u8 mode_resets[MODE_REGISTERS];
++
++static void reset_mode(void)
++{
++    for (int i = 0; i < MODE_REGISTERS; i++)
++        REG_ADDR8(mode_registers[i]) = mode_resets[i];
++}
++
++static inline __attribute__((always_inline)) void set_data_mode(void)
+ {
+-    rf_mode_init();
+     rf_set_pri_2M_mode();
+     init_settle_times();
+     init_radio_power();
+-    reg_dma_chn_en |= FLD_DMA_CHN_RF_RX | FLD_DMA_CHN_RF_TX;
+-    rf_rx_buffer_set((u8 *)&receive_buffer, sizeof receive_buffer, 0);
+     reg_rf_acc_len = (reg_rf_acc_len & ~FLD_RF_ACC_LEN) | ACCESS_CODE_BYTES;
+     RF_SYNC_THRESHOLD = SYNC_THRESHOLD;
+     RF_PREAMBLE = PREAMBLE_CONFIG(PREAMBLE_LENGTH);
++}
++
++void use_data_mode(void)
++{
++    rf_set_tx_rx_off();
++    reset_mode();
++    set_data_mode();
++}
++
++void use_ble_mode(void)
++{
++    rf_set_tx_rx_off();
++    reset_mode();
++    rf_set_ble_1M_mode();
++    rf_set_ble_access_code_adv();
++    rf_set_ble_crc_adv();
++    power_ctrl_state = SETTLE_NORMAL;
++    radio_power();
++}
++
++_attribute_ram_code_sec_ void radio_init(void)
++{
++    rf_mode_init();
++    for (int i = 0; i < MODE_REGISTERS; i++)
++        mode_resets[i] = REG_ADDR8(mode_registers[i]);
++    set_data_mode();
++    reg_dma_chn_en |= FLD_DMA_CHN_RF_RX | FLD_DMA_CHN_RF_TX;
++    rf_rx_buffer_set((u8 *)&receive_buffer, sizeof receive_buffer, 0);
+     rf_set_tx_rx_off();
+     irq_disable();
+     reg_irq_src = ~0u;
+diff --git i/telink/controller/radio.h w/telink/controller/radio.h
+index 29eb6d43..79fd3430 100644
+--- i/telink/controller/radio.h
++++ w/telink/controller/radio.h
+@@ -22,5 +22,12 @@ extern volatile u16 rx_window_timeouts;
+ void radio_init(void);
+ void radio_irq(void);
+ void send_frame(const void *src);
++/* The BLE channel number that seeds the whitening. */
++#define RF_WHITENING_CHANNEL REG_ADDR8(0x40d)
++/* Switch between BLE advertising and the link to the receiver. The timer must
++ * not start a frame in between, and the caller sets the access code, the power
++ * and the channel again afterwards. */
++void use_ble_mode(void);
++void use_data_mode(void);
+ 
+ #endif
+diff --git i/telink/controller/reports.c w/telink/controller/reports.c
+index ed4eba6c..cf79b970 100644
+--- i/telink/controller/reports.c
++++ w/telink/controller/reports.c
+@@ -113,6 +113,13 @@ void handle_output(const u8 *src, u32 len)
+     memset(p, 0, sizeof host_frame);
+ }
+ 
++/* Home as the last full input report had it. */
++int home_held(void)
++{
++    enum { XINPUT_GUIDE = 0x400 };
++    return (ee_cache.report.input.buttons & XINPUT_GUIDE) != 0;
++}
++
+ void clear_pending(void)
+ {
+     dinput_cache.pending = 0;
+diff --git i/telink/controller/reports.h w/telink/controller/reports.h
+index 5a9ed16c..a1ed5b8c 100644
+--- i/telink/controller/reports.h
++++ w/telink/controller/reports.h
+@@ -18,6 +18,7 @@ void stage_dinput(const Report *p);
+ void stage_ee(const Report *packet);
+ void clear_pending(void);
+ void forward_dinput(void);
++int home_held(void);
+ ReportCache *select_report(const Packet *staged, u8 last_dinput);
+ 
+ #endif
+diff --git i/telink/tests/test_beacon.py w/telink/tests/test_beacon.py
+new file mode 100644
+index 00000000..e275a919
+--- /dev/null
++++ w/telink/tests/test_beacon.py
+@@ -0,0 +1,286 @@
++"""Check the wake signal: when it is sent, what it holds, and that the link to
++the receiver finds the radio as it was.
++
++Registers are plain memory except for the clock and the radio status, which
++completes a transmission at once. Nothing here shows what the B80 puts on air.
++"""
++
++import random
++from struct import pack, pack_into, unpack_from
++
++import pytest
++from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0
++
++from match import TARGET
++from tc32 import IO, RAM, Routine, convert, firmware, initial_ram, offset, symbols, u
++
++if TARGET != "controller":
++    pytest.skip("tests the controller's image", allow_module_level=True)
++
++MS = 16000
++STATUS, COMMAND, TICK, IRQ_ENABLE = 0xF20, 0xF00, 0x740, 0x643
++GUIDE = 0x400
++ID = 0x12345678
++SINGLE_TX = 0x85
++BLE_ACCESS = bytes.fromhex("8e89bed6")
++# Written anew for every frame: DMA source, link-layer command, flags and tick.
++PER_FRAME = {0xC0C, 0xC0D, 0xC43, 0xF00, 0xF16, 0xF18, 0xF19, 0xF1A, 0xF1B, 0xF20, 0xF21}
++
++
++class Chip(Routine):
++    """Several entry points that share one set of registers and one RAM."""
++
++    def __init__(self, seed=1, finish=True):
++        super().__init__(firmware(), symbols["radio_init"])
++        self.c.mem_map(IO, 0x2000, u.UC_PROT_READ | u.UC_PROT_WRITE)
++        self.c.mem_write(IO, random.Random(seed).randbytes(0x2000))
++        self.c.hook_add(u.UC_HOOK_MEM_READ, self.load, begin=IO, end=IO + 0x1FFF)
++        self.now, self.finish, self.sent, self.power, self.guard = 1000, finish, [], [], False
++        self.skip = {symbols["rf_set_power_level_index"], symbols["analog_write"]}
++        self.ram = initial_ram()
++        pack_into("<I", self.ram, offset("tx_settings"), ID)
++        self.ram[offset("tx_settings") + 9] = 7
++        pack_into("<I", self.ram, offset("paired_receiver_id"), 0x345678AB)
++        self.enter("radio_init")
++        self.io(STATUS, bytes(2))
++        self.enter("init_link")
++        self.ram[offset("app_config")] = 1
++
++    def io(self, at, data=None, size=1):
++        if data is None:
++            return bytes(self.c.mem_read(IO + at, size))
++        self.c.mem_write(IO + at, data)
++
++    def advertising(self):
++        return self.io(0x408, size=4) == BLE_ACCESS
++
++    def load(self, c, mode, a, n, v, arg):
++        if a & ~3 == IO + TICK:
++            self.now = (self.now + 4) & 0xFFFFFFFF
++            self.io(TICK, pack("<I", self.now))
++
++    def store(self, c, mode, a, n, v, arg):
++        super().store(c, mode, a, n, v, arg)
++        if a == IO + STATUS:  # Write one to clear. The store itself follows this hook.
++            self.status = unpack_from("<H", self.io(STATUS, size=2))[0] & ~v
++            self.pending = True
++        if a == IO + COMMAND and v & 0xFF == SINGLE_TX:
++            self.started = True
++
++    def code(self, c, pc, n, arg):
++        if self.pending:
++            self.io(STATUS, pack("<H", self.status))
++            self.pending = False
++        if pc in self.skip:
++            if pc == symbols["rf_set_power_level_index"]:
++                self.power.append(c.reg_read(UC_ARM_REG_R0) & 0xFF)
++            c.reg_write(UC_ARM_REG_PC, c.reg_read(UC_ARM_REG_LR))
++            return
++        super().code(c, pc, n, arg)
++        # An interrupt can be taken here. It must find nothing to do on the radio.
++        if self.guard and self.io(IRQ_ENABLE)[0]:
++            assert self.io(STATUS, size=2) == bytes(2), ("interrupt would see a radio event", hex(pc))
++            ram = c.mem_read(RAM, 0x3FC0)
++            if self.advertising():
++                assert ram[offset("rf_tx_source"):][:4] == bytes(4), hex(pc)
++                assert ram[offset("transmit_state")] == 0, hex(pc)
++
++    def enter(self, name, *args):
++        self.start, self.pending, self.started = symbols[name], False, False
++        raw, self.ops = convert(firmware(), symbols[name])
++        self.c.mem_protect(0, 0x10000, u.UC_PROT_ALL)
++        self.c.mem_write(0, raw)
++        self.c.ctl_flush_tb()
++        writes, state = self.call(bytes(self.ram), *args, limit=200000)
++        if self.pending:
++            self.io(STATUS, pack("<H", self.status))
++        self.ram[:len(state)] = state
++        return writes
++
++
++class Beacon(Chip):
++    """Records the radio's setup at each transmission and completes it."""
++
++    def code(self, c, pc, n, arg):
++        if self.started:
++            source = RAM + unpack_from("<H", self.io(0xC0C, size=2))[0]
++            if self.advertising() and pc not in self.starting:
++                self.started = False
++                length, = unpack_from("<I", c.mem_read(source, 4))
++                self.sent.append((self.io(0, size=0x2000), bytes(c.mem_read(source + 4, length))))
++                if self.finish:
++                    self.io(STATUS, pack("<H", 2))
++        super().code(c, pc, n, arg)
++
++    starting = range(symbols["rf_start_stx"], symbols["rf_start_stx"] + 0x2A)
++
++    def home(self, held):
++        at = offset("ee_cache") + 5
++        value, = unpack_from("<H", self.ram, at)
++        pack_into("<H", self.ram, at, value | GUIDE if held else value & ~GUIDE)
++
++    def run(self, ms, step=10, home=False):
++        """Pass time with the timer never sending, and count the signals."""
++        before = len(self.sent)
++        self.home(home)
++        for _ in range(ms // step):
++            self.now = (self.now + step * MS) & 0xFFFFFFFF
++            self.io(TICK, pack("<I", self.now))
++            self.enter("service_tx")
++        return (len(self.sent) - before) // 3
++
++
++@pytest.fixture
++def pad():
++    return Beacon()
++
++
++def next_frame(chip):
++    """The registers once the next search frame for the receiver is on its way."""
++    chip.enter("service_tx")
++    chip.enter("tx_timer")
++    assert chip.io(COMMAND) == bytes([SINGLE_TX])
++    return chip.io(0, size=0x2000), chip.power[-1]
++
++
++@pytest.mark.parametrize("seed", range(4))
++def test_link_finds_its_radio(seed):
++    """From any reset values, a frame after the signal is set up like one before."""
++    plain, chip = Beacon(seed), Beacon(seed)
++    before, power = next_frame(plain)
++    # The timer already has a frame when the signal takes the radio.
++    chip.enter("service_tx")
++    chip.ram[offset("beacon_phase")] = 4
++    chip.ram[offset("beacons_left")] = 2
++    pack_into("<I", chip.ram, offset("beacon_tick"), (chip.now - 200 * MS) & 0xFFFFFFFF)
++    chip.guard = True
++    chip.enter("service_tx")
++    chip.guard = False
++    assert len(chip.sent) == 3
++    after, power_after = next_frame(chip)
++    changed = {a for a in range(0x2000) if before[a] != after[a]} - PER_FRAME
++    changed -= {TICK, TICK + 1, TICK + 2, TICK + 3}
++    assert not changed, sorted(map(hex, changed))
++    assert power == power_after == 7
++
++
++def test_transmission(pad):
++    pad.io(0x401, b"\0")
++    assert pad.run(200, home=True) == 0
++    assert pad.run(1300) > 0
++    channels = []
++    for io, pdu in pad.sent[:3]:
++        assert io[0x401] == 8 and io[0x408:0x40C] == BLE_ACCESS
++        assert io[0x424:0x427] == b"\x55" * 3 and io[0x405] & 7 == 4
++        # Bit 0 selects the frequency given directly over the channel number.
++        assert io[0x1244] & 1
++        channels.append((io[0x40D], (io[0x1245] & 63) << 6 | io[0x1244] >> 2))
++        assert pdu[:2] == bytes([0x42, len(pdu) - 2]) and len(pdu) - 2 <= 37
++        assert pdu[2:8] == pack("<I", ID) + b"\x5f\xc5" and pdu[7] >> 6 == 3
++        data, fields = pdu[8:], []
++        while data:
++            fields.append(data[1:1 + data[0]])
++            data = data[1 + data[0]:]
++        assert fields[0] == b"\x01\x06" and fields[2] == b"\x09Vader 5 Pro"
++        assert fields[1][:4] == bytes.fromhex("16d2fc44") and fields[1][6:] == b"\x3a\x01"
++    assert channels == [(37, 2402), (38, 2426), (39, 2480)]
++
++
++def packet_ids(chip):
++    return [pdu[17] for _, pdu in chip.sent[::3]]
++
++
++def test_tap(pad):
++    assert pad.run(200, home=True) == 0
++    assert pad.run(990) == 0  # The receiver may still answer
++    assert pad.run(5000) == 30
++    assert len(set(packet_ids(pad))) == 1
++    assert pad.run(3000) == 0
++    assert pad.run(100, home=True) == 0
++    assert pad.run(6000) == 30
++    first, second = packet_ids(pad)[0], packet_ids(pad)[-1]
++    assert second == (first + 1) & 0xFF
++
++
++@pytest.mark.parametrize("held", (1600, 5000, 300000))
++def test_hold(pad, held):
++    """Holding Home switches the controller off and must not wake anything."""
++    assert pad.run(held, step=10 if held < 9000 else 500, home=True) == 0
++    assert pad.run(6000) == 0
++
++
++def test_receiver_answers(pad):
++    pad.run(100, home=True)
++    pad.run(500)
++    pad.ram[offset("peer_synced")] = 1
++    assert pad.run(3000) == 0
++    pad.ram[offset("peer_synced")] = 0  # The console goes to sleep
++    assert pad.run(5000) == 0
++    # A signal that is under way ends as soon as the receiver answers.
++    pad.run(100, home=True)
++    assert 0 < pad.run(2000) < 30
++    pad.ram[offset("peer_synced")] = 1
++    assert pad.run(3000) == 0
++
++
++def test_connected(pad):
++    """Home belongs to the console while connected, also across a lost link."""
++    pad.ram[offset("peer_synced")] = 1
++    pad.run(100, home=True)
++    assert pad.run(3000) == 0
++    pad.run(100, home=True)
++    pad.ram[offset("peer_synced")] = 0
++    pad.run(100, home=True)
++    assert pad.run(6000) == 0
++
++
++def test_pairing(pad):
++    pad.ram[offset("radio_link_state")] = 2
++    pad.run(100, home=True)
++    assert pad.run(6000) == 0
++
++
++def test_hold_during_signal(pad):
++    pad.run(100, home=True)
++    assert pad.run(1500) > 0
++    assert pad.run(3000, home=True) == 0
++    assert pad.run(6000) == 0
++
++
++def test_waits_for_radio(pad):
++    """A frame on its way and its reply come first."""
++    pad.run(100, home=True)
++    pad.run(900)
++    pad.ram[offset("transmit_state")] = 3
++    assert pad.run(1000) == 0
++    pad.ram[offset("transmit_state")] = 0
++    assert pad.run(20) == 1
++
++
++def test_first_packet_id():
++    """Two starts give different counts."""
++    seen = set()
++    for seed in range(8):
++        chip = Beacon(seed)
++        # random_generator_init() fills the generator from the ADC's noise.
++        for name in ("rnd_m_w", "rnd_m_z"):
++            pack_into("<I", chip.ram, offset(name), random.Random(name + str(seed)).getrandbits(32))
++        chip.enter("init_beacon")
++        chip.run(100, home=True)
++        chip.run(1200)
++        seen.add(packet_ids(chip)[0])
++    assert len(seen) > 4
++
++
++def test_stuck_radio():
++    """A transmission that never ends is given up well before the watchdog."""
++    pad = Beacon(finish=False)
++    pad.run(100, home=True)
++    pad.run(1000)
++    start = pad.now
++    while not pad.sent:
++        start = pad.now
++        pad.run(10)
++    assert len(pad.sent) == 3 and (pad.now - start) / MS < 20
++    next_frame(pad)
++    assert pad.io(IRQ_ENABLE) == b"\1" and not pad.advertising()
