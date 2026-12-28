@@ -1,0 +1,3 @@
+# Brook Wingman firmware-update mode ("WPM USB")
+KERNEL=="hidraw*", ATTRS{idVendor}=="0416", ATTRS{idProduct}=="a316", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="0416", ATTRS{idProduct}=="3f00", MODE="0660", TAG+="uaccess"
