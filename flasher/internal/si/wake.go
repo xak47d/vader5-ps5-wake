@@ -151,6 +151,11 @@ func findWakeFields(flash []byte) (f wakeFields, err error) {
 		return f, errors.New("the expected settings are missing")
 	}
 
+	// 116 is the latest pairing of any mode, slot 1 of 119 the one of NS mode.
+	if !bytes.Equal(flash[f.last.at:f.last.at+22], flash[f.slot.at+22:f.slot.at+44]) {
+		return f, errors.New("the latest pairing was not made in NS mode")
+	}
+
 	return f, nil
 }
 
@@ -729,6 +734,28 @@ func enterForWake(ctx context.Context, a device.Attachment) (device.Identity, er
 		case <-time.After(3 * time.Second):
 		}
 	}
+}
+
+// enterForBackup asks up to four times on the controller this was made for, and once, as before, on
+// the other known combinations. The caller's session is closed first: every try opens its own.
+func enterForBackup(ctx context.Context, s *device.Session, id device.Identity) error {
+	if id.Main != 0x7150 {
+		return enterBR23ForBackup(ctx, s, id)
+	}
+
+	s.Close()
+
+	a, err := device.Discover()
+	if err != nil {
+		return err
+	}
+
+	got, err := enterForWake(ctx, a)
+	if err == nil && got != id {
+		return errors.New("a different controller answered")
+	}
+
+	return err
 }
 
 // Wake runs one stage. Without Write it only rehearses it.

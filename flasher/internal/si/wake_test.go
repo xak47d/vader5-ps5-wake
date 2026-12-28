@@ -26,7 +26,7 @@ var loadWake = sync.OnceValues(func() (*wakeFixture, error) {
 	dir := os.Getenv("VADER5_WAKE_DIR")
 
 	var in [3][]byte
-	for i, n := range []string{"SI-backup-before-update.bin", "SI-wake-image.bin", "br23loader.bin"} {
+	for i, n := range []string{"SI-backup.bin", "SI-wake-image.bin", "br23loader.bin"} {
 		b, err := os.ReadFile(filepath.Join(dir, n))
 		if err != nil {
 			return nil, err
@@ -211,6 +211,8 @@ func TestWakeRefusals(t *testing.T) {
 		"other code, last step":    {flip(f.image, 0x12100), WakeProgram},
 		"damaged setting":          {flip(f.backup, 0x7c020), WakeSettings},
 		"damaged address":          {flip(f.backup, 0x7e005), WakeSettings},
+		"latest pairing, not NS":   {appended(f.backup, 116, bytes.Repeat([]byte{7}, 22)), WakeSettings},
+		"not NS, last step":        {appended(f.image, 116, bytes.Repeat([]byte{7}, 22)), WakeProgram},
 		"data after the settings":  {flip(f.backup, 0x7d800), WakeSettings},
 		"data elsewhere":           {flip(f.backup, 0x50000), WakeRestore},
 		"key area":                 {flip(f.backup, 0x7f000), WakeRestore},

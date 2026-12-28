@@ -389,7 +389,7 @@ func Backup(ctx context.Context, loaderPath, output string, currentAllowed bool)
 		discover: device.Discover,
 		open:     device.Open,
 		probe:    device.Probe,
-		enter:    enterBR23ForBackup,
+		enter:    enterForBackup,
 		read:     readBackupLocked,
 		save:     d.save,
 		reset:    resetLoaderLocked,

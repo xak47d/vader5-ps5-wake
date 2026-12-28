@@ -96,7 +96,7 @@ func newCommand(execute func(context.Context, options) error) *cli.Command {
 			},
 			{
 				Name:   "enter-si",
-				Usage:  "put the display chip in its loader and leave it there (no flash access)",
+				Usage:  "put the SI chip in its loader and leave it there (no flash access)",
 				Action: func(ctx context.Context, _ *cli.Command) error { return si.Enter(ctx) },
 			},
 			{

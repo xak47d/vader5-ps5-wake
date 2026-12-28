@@ -235,6 +235,20 @@ func main() {
 		}
 
 		fmt.Println("SIM: update mode asked for", v.asked, "times")
+	case "backup", "backup2":
+		v.real = scenario == "backup"
+
+		tries := 1
+		if scenario == "backup2" {
+			v.misses, tries = 2, 3
+		}
+
+		_, err := r.tool(nil, "backup-si", "/loader", "/tmp/backup")
+		r.ok("backup saved, controller back", err == nil && bytes.Equal(read("/tmp/backup"), middle) && v.mode == "pad")
+		r.ok(fmt.Sprintf("update mode asked for %d times", tries), v.asked == tries)
+		r.ok("backup writes nothing", r.flashIs(middle) && len(v.chip.Erased)+len(v.chip.Wrote) == 0)
+		_, err = r.tool(nil, "backup-si", "/loader", "/tmp/backup")
+		r.ok("an existing backup is never overwritten", err != nil && bytes.Equal(read("/tmp/backup"), middle))
 	case "never":
 		v.misses = 9
 		out, err := r.wake(nil, "program", "--write")
