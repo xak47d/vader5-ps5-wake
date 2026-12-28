@@ -1,0 +1,12 @@
+/build/
+/private/*
+!/private/README.md
+__pycache__/
+*.bin
+*.hex
+*.ufw
+*.exe
+*.cpio
+*.log
+ps5.json
+vader_ns*

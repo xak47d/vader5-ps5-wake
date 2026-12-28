@@ -1,0 +1,171 @@
+# flydigi-vader-5-pro-flasher
+
+**English** | [Русский](README.ru.md)
+
+[![CI](https://github.com/savely-krasovsky/flydigi-vader-5-pro-flasher/actions/workflows/ci.yml/badge.svg)](https://github.com/savely-krasovsky/flydigi-vader-5-pro-flasher/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/savely-krasovsky/flydigi-vader-5-pro-flasher)](https://github.com/savely-krasovsky/flydigi-vader-5-pro-flasher/releases/latest)
+
+Unofficial firmware flasher for the Flydigi Vader 5 Pro and its USB receiver.
+It writes factory and custom images from a file. No firmware is included.
+
+> [!WARNING]
+> **A bad image or an interrupted update can brick the device, and there is no
+> easy way back.** Main updates were tested on a real controller on Windows and
+> Linux. Radio and receiver updates were only simulated. Use at your own risk.
+
+## Quick start (Windows)
+
+You need the controller, its receiver and a USB cable that carries data, not
+only power.
+
+**1. Download the flasher.** Take the `windows_amd64.zip` file from the
+[latest release](https://github.com/savely-krasovsky/flydigi-vader-5-pro-flasher/releases/latest)
+and unpack it into a new folder.
+
+**2. Download the firmware** into the same folder:
+
+| Part | Custom firmware | Factory firmware |
+| --- | --- | --- |
+| `rf`, controller radio | [F5-RF.bin](https://github.com/savely-krasovsky/flydigi-vader-5-pro-fw/releases/latest/download/F5-RF.bin) | [1.0.4.8](https://api-web.cdn.flydigi.com/devicefirmwares/2026/12/02/OTA_F5_8208_V1048_1130.bin) |
+| `main`, controller itself | [F5-Main.bin](https://github.com/savely-krasovsky/flydigi-vader-5-pro-fw/releases/latest/download/F5-Main.bin) | [7.2.2.8](https://api-web.cdn.flydigi.com/devicefirmwares/2026/12/02/OTA_F5_MH2113_Refactor_V7228_1130.bin) |
+| `dongle`, USB receiver | [F5-Dongle.bin](https://github.com/savely-krasovsky/flydigi-vader-5-pro-fw/releases/latest/download/F5-Dongle.bin) | [0.4.8.5](https://api-web.cdn.flydigi.com/devicefirmwares/2026/12/02/OTA_F5_Dongle_V0485_1130.bin) |
+
+The custom one comes from
+[flydigi-vader-5-pro-fw](https://github.com/savely-krasovsky/flydigi-vader-5-pro-fw),
+which lists what it changes. Save the factory files too: you need them to go back.
+
+**3. Close** Steam, games, Flydigi Space Station and browser tabs that use the
+controller. Unplug the receiver and connect the controller with the cable.
+
+**4. Open a terminal in the folder.** Click the address bar of the folder
+window, type `powershell` and press Enter. Then run:
+
+```powershell
+.\flydigi-vader-5-pro-flasher.exe inspect
+```
+
+You should see the versions of your controller. If Main starts with `7.1`, stop
+and update the controller with Flydigi's own software first.
+
+**5. Flash the controller**, the radio first. Wait until each command has
+finished:
+
+```powershell
+.\flydigi-vader-5-pro-flasher.exe flash rf F5-RF.bin
+.\flydigi-vader-5-pro-flasher.exe flash main F5-Main.bin
+```
+
+Each command asks you to type a phrase such as `FLASH main 1a2b3c4d`. Nothing is
+written before that. **Do not touch the cable until the command has finished.**
+
+**6. Flash the receiver.** Unplug the cable, plug in the receiver, turn on the
+controller and wait until it connects. Then run:
+
+```powershell
+.\flydigi-vader-5-pro-flasher.exe flash dongle F5-Dongle.bin
+```
+
+Done. The custom firmware reports the factory version numbers, so the versions
+may look the same as before.
+
+To go back, do the same with the factory files.
+
+### If something goes wrong
+
+| Message | What to do |
+| --- | --- |
+| Windows protected your PC | The program is not signed. Choose More info, then Run anyway |
+| `no F5 (37D7:2401) HID device found` | Try another cable and another USB port |
+| `multiple F5 USB devices` | Leave only the cable or only the receiver connected |
+| `close ... before flashing` | Quit that program, also from the tray |
+| `cancelled before update mode` | The phrase did not match. Nothing was written, try again |
+| `the new Main image was not activated` | The old firmware is still there. Keep the cable connected, wait two minutes and run `inspect` |
+| `Device state is uncertain` | Keep the cable connected and do not retry. Save the message and [open an issue](https://github.com/savely-krasovsky/flydigi-vader-5-pro-flasher/issues) |
+
+## Linux and macOS
+
+The steps are the same, with `./flydigi-vader-5-pro-flasher` as the command.
+
+On Linux run it with `sudo`, or save this as
+`/etc/udev/rules.d/70-vader5-flasher.rules`:
+
+```text
+KERNEL=="hidraw*", ATTRS{idVendor}=="37d7", ATTRS{idProduct}=="2401", TAG+="uaccess"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="37d7", ATTR{idProduct}=="2401", TAG+="uaccess"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0483", ATTR{idProduct}=="5720", TAG+="uaccess"
+```
+
+Then run `sudo udevadm control --reload-rules` and reconnect the device.
+
+macOS is untested and cannot update `main` or `si`. If it blocks the program, run
+`xattr -d com.apple.quarantine flydigi-vader-5-pro-flasher`. If it denies access to
+the device, allow the terminal in Privacy & Security > Input Monitoring.
+
+With Go 1.27.3 or later you can also build it yourself:
+
+```sh
+go install github.com/savely-krasovsky/flydigi-vader-5-pro-flasher@latest
+```
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `inspect` | Shows the connected device and its versions |
+| `verify [TARGET] IMAGE` | Checks an image without a device |
+| `flash --dry-run TARGET IMAGE` | Checks the image and the device, writes nothing |
+| `flash TARGET IMAGE` | Writes the image |
+| `dump [--start ADDR] [--size BYTES] FILE` | Saves a part of the Main flash, by default the boot code |
+
+`TARGET` is `main`, `rf`, `dongle` or `si`. `--help` lists the remaining commands and
+options. `verify` cannot tell whether an image will boot, so use only images that
+you trust.
+
+## Updating from 7.1.x
+
+| Factory set | Main | RF | Receiver |
+| --- | --- | --- | --- |
+| Legacy | 7.1.5.4 | 1.0.2.6 | 0.4.6.7 |
+| Current | 7.2.2.8 | 1.0.4.8 | 0.4.8.5 |
+
+Flydigi's own software is the easy way. With this tool, keep to this order:
+
+1. `rf`, to 1.0.4.8. Main 7.2.x is refused before that.
+2. `si`, to 3.6.0.5. It is a companion chip of the controller, and its update is
+   experimental: see [SI updates](docs/si.md).
+3. `main`.
+4. `dongle`.
+
+Only a controller that had already run 7.2.x was taken from 7.1.5.4 to 7.2.2.8
+with this tool. Writing Main 7.1.5.4 goes back, but leaves the other chips as they
+are.
+
+## More
+
+- [How an update works](docs/how-it-works.md): checks, the Main loader, flash dumps.
+- [SI updates](docs/si.md): requirements, backup and recovery.
+
+## Development
+
+```sh
+golangci-lint run
+go test ./...
+go build -trimpath .
+```
+
+Tests use simulated devices. Set `VADER5_MAIN_7228`, `VADER5_MAIN_7154`,
+`VADER5_RF_1048` and `VADER5_DONGLE_0485` to factory image files to test those too.
+Pushing a `v*` tag publishes a release with [GoReleaser](https://goreleaser.com).
+
+## Credits
+
+- [vader5-linux-updater](https://github.com/Deneby67/vader5-linux-updater), the
+  Linux updater that inspired this tool and served as a protocol reference.
+- [AltMugen](https://github.com/AltMugen), who added the SI updates and the
+  support for Main 7.1.x.
+- [jl-uboot-tool](https://github.com/kagaimiq/jl-uboot-tool) and
+  [jl-misctools](https://github.com/kagaimiq/jl-misctools), the references for the
+  SI protocol and file format.
+- [telesma-app/hid](https://github.com/telesma-app/hid) for the access to the device.
+
+[MIT license](LICENSE). Not affiliated with Flydigi.
