@@ -43,6 +43,58 @@ func isolatedUSBTree(entries []string, target string) bool {
 	return seen
 }
 
+// The controller gave up the update mode and started normally again.
+var errEntryReturned = errors.New("the controller came back in normal mode")
+
+// The port never showed anything but the old device.
+var errEntryUnnoticed = errors.New("the computer saw no change on the USB port")
+
+// entryTry selects the row of resetTimes.
+var entryTry int
+
+// unblockInterfaces repairs what a failed entry leaves behind: the controller came back while new
+// interfaces were not authorized, or never left while its drivers were detached.
+func unblockInterfaces(ctx context.Context, loc string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	for {
+		if id, _, err := usb.Numbers(loc); err == nil && id == fmt.Sprintf("%04x:%04x", usb.VendorID, usb.ProductID) {
+			all, _ := filepath.Glob(filepath.Join(loc, filepath.Base(loc)+":*"))
+			for _, p := range all {
+				v, err := usb.Attribute(p, "authorized")
+				if err != nil {
+					continue
+				}
+
+				if v == "0" {
+					if err := os.WriteFile(filepath.Join(p, "authorized"), []byte("1\n"), 0); err != nil {
+						return err
+					}
+				}
+
+				if _, err := os.Stat(filepath.Join(p, "driver")); err == nil {
+					continue
+				}
+
+				if err := os.WriteFile("/sys/bus/usb/drivers_probe", []byte(filepath.Base(p)+"\n"), 0); err != nil {
+					return err
+				}
+			}
+
+			if len(all) > 0 {
+				return nil
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			return errors.New("the controller did not come back on USB")
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
 func enterBR23(ctx context.Context, s *device.Session) error {
 	return enterBR23With(ctx, s, requestEntry)
 }
@@ -73,8 +125,11 @@ func enterBR23With(ctx context.Context, s *device.Session, request func(context.
 		names = append(names, filepath.Base(e))
 	}
 
+	// Local change: this laptop's internal devices share the only bus the
+	// controller can reach. Devices that are already configured keep working
+	// while the default below is 0; only one plugged in meanwhile would not.
 	if !isolatedUSBTree(names, base) {
-		return errors.New("SI entry requires a USB bus with only the controller and its upstream hubs: disconnect the other devices of this bus or use a port of another USB host controller (an extra hub does not help)")
+		fmt.Printf("Other devices share USB bus %s. Do not plug or unplug anything until this ends.\n", bus)
 	}
 
 	root := filepath.Join("/sys/bus/usb/devices", "usb"+bus, "interface_authorized_default")
@@ -98,18 +153,98 @@ func enterBR23With(ctx context.Context, s *device.Session, request func(context.
 		}
 	}()
 
+	normal, devnum, err := usb.Numbers(loc)
+	if err != nil {
+		return err
+	}
+
+	if err := detachDrivers(loc, true); err != nil {
+		return err
+	}
+
+	port, err := filepath.EvalSymlinks(filepath.Join(loc, "port"))
+	if err != nil {
+		return err
+	}
+
+	normalScheme, err := addQuirk(port)
+	if err != nil {
+		return fmt.Errorf("set up the USB port: %w", err)
+	}
+	defer func() {
+		if e := normalScheme(); e != nil {
+			err = errors.Join(err, fmt.Errorf("restore the USB port setting: %w", e))
+		}
+	}()
+
+	start := time.Now()
+
 	if err := request(ctx, s); err != nil {
 		return err
 	}
 
 	s.Close()
 
+	if err := detachDrivers(loc, false); err != nil {
+		return err
+	}
+
 	wait, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
+	seen := normal + " " + devnum
+	resets := resetTimes[entryTry]
+	busy := make(chan struct{}, 1)
 	iface := filepath.Join(loc, base+":1.0")
+
 	for {
-		id, _, idErr := usb.Numbers(loc)
+		id, now, idErr := usb.Numbers(loc)
+		if idErr == nil && now == "0" { // in the middle of a reset
+			idErr = errors.New("no device number")
+		}
+
+		at := time.Since(start)
+		if what := strings.TrimSpace(id + " " + now); what != seen {
+			fmt.Printf("  %4.1f s: port shows %q\n", at.Seconds(), what)
+			seen = what
+		}
+
+		if idErr == nil && id == normal && now != devnum {
+			return errEntryReturned
+		}
+
+		if idErr == nil && id != normal {
+			if err := normalScheme(); err != nil { // the update mode comes up the usual way
+				return fmt.Errorf("restore the USB port setting: %w", err)
+			}
+		}
+
+		if idErr == nil && now == devnum {
+			if len(resets) > 0 && at > resets[0] {
+				resets = resets[1:]
+
+				select {
+				case busy <- struct{}{}:
+					fmt.Printf("  %4.1f s: port reset\n", at.Seconds())
+
+					go func() {
+						_ = resetPort(loc, devnum)
+						<-busy
+					}()
+				default: // the last one still hangs
+				}
+			}
+
+			if at > giveUpAt {
+				// Linux never noticed anything. Make it look at the port again.
+				if err := resetPort(loc, devnum); err != nil {
+					fmt.Printf("  %4.1f s: reset: %v\n", time.Since(start).Seconds(), err)
+				}
+
+				return errEntryUnnoticed
+			}
+		}
+
 		if idErr == nil && id == loaderUSB {
 			class, classErr := usb.Attribute(iface, "bInterfaceClass")
 

@@ -23,7 +23,10 @@ func validateBackupIdentity(a device.Attachment, id device.Identity) error {
 	legacy := id.Main == 0x7154 && physicalHash(id.SI) != ""
 
 	current := id.Main == 0x7228 && id.SI == 0x3605
-	if a.Location == "" || a.Kind != firmware.RF || id.Version != 0x1048 || (!legacy && !current) {
+	// Local change: this controller's own set. Flydigi's updater sends any F5
+	// the same request as switchFrame().
+	early := id.Main == 0x7150 && id.SI == 0x3514 && id.Version == 0x1026
+	if a.Location == "" || a.Kind != firmware.RF || (!early && (id.Version != 0x1048 || (!legacy && !current))) {
 		return fmt.Errorf("SI backup requires wired F5 with RF 1.0.4.8, Main 7.1.5.4 with SI 3.5.1.8/3.6.0.5, or Main 7.2.2.8 with SI 3.6.0.5; got %s/%s/%s", firmware.FormatVersion(id.Main), firmware.FormatVersion(id.SI), firmware.FormatVersion(id.Version))
 	}
 
@@ -201,7 +204,7 @@ func backupEntryFrame(id device.Identity) ([]byte, error) {
 		return nil, err
 	}
 
-	if id.Main == 0x7154 {
+	if id.Main == 0x7154 || id.Main == 0x7150 {
 		return switchFrame(), nil
 	}
 	// GPA6 current frame places checksum at byte 31 of report payload.
@@ -392,4 +395,55 @@ func Backup(ctx context.Context, loaderPath, output string, currentAllowed bool)
 		reset:    resetLoaderLocked,
 		wait:     waitBackupReturn,
 	})
+}
+
+// Enter puts the chip in its loader and leaves it there for another program.
+// It reads and writes no flash. The controller restarts by itself later.
+func Enter(ctx context.Context) error {
+	if err := preflightEntry(); err != nil {
+		return err
+	}
+
+	if err := device.EnsureIdle(); err != nil {
+		return err
+	}
+
+	release, err := usb.Lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	a, err := device.Discover()
+	if err != nil {
+		return err
+	}
+
+	s, err := device.Open(a)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+
+	id, err := device.Probe(ctx, s)
+	if err != nil {
+		return err
+	}
+
+	if err = validateBackupIdentity(a, id); err != nil {
+		return err
+	}
+
+	if err = enterBR23ForBackup(ctx, s, id); err != nil {
+		return err
+	}
+
+	d, err := findSG(a.Location, "/sys/class/scsi_generic")
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("LOADER /dev/%s\n", d.name)
+
+	return nil
 }

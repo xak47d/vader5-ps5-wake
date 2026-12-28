@@ -95,6 +95,31 @@ func newCommand(execute func(context.Context, options) error) *cli.Command {
 				},
 			},
 			{
+				Name:   "enter-si",
+				Usage:  "put the display chip in its loader and leave it there (no flash access)",
+				Action: func(ctx context.Context, _ *cli.Command) error { return si.Enter(ctx) },
+			},
+			{
+				Name:      "wake",
+				Usage:     "this controller only: write the wake-the-PS5 change (stage settings, program or restore); rehearses unless --write is given",
+				ArgsUsage: "settings|program|restore LOADER BACKUP IMAGE COPY_OF_PRESENT_FLASH",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{Name: "write", Usage: "really write"},
+					&cli.StringFlag{Name: "at", Usage: "restore only: USB port of a chip that is already in its loader"},
+				},
+				Action: func(ctx context.Context, c *cli.Command) error {
+					a := c.Args().Slice()
+					if len(a) != 5 {
+						return errors.New("wake needs a stage and four files")
+					}
+
+					ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+					defer cancel()
+
+					return si.Wake(ctx, si.WakeOptions{Stage: a[0], Loader: a[1], Backup: a[2], Image: a[3], Save: a[4], Location: c.String("at"), Write: c.Bool("write")})
+				},
+			},
+			{
 				Name:      "backup-si",
 				Usage:     "enter verified wired F5 mode, save two matching SI flash reads, and verify unchanged normal return; no flash erase/program",
 				ArgsUsage: "LOADER OUTPUT",

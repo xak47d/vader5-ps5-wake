@@ -2,6 +2,7 @@ package si
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/savely-krasovsky/flydigi-vader-5-pro-flasher/internal/usb"
@@ -24,7 +25,30 @@ func withDeviceLocked(ctx context.Context, location string, action deviceAction)
 	})
 }
 
+// Local addition: the wake change has its own, narrower write check.
+func withWakeDevice(ctx context.Context, location string, job wakeJob) error {
+	var gate writeGate
+
+	entered := false
+
+	err := withLoaderLocked(ctx, location, true, func(fd int, check func() error) error {
+		entered = true
+		return job.run(ctx, sgTransportWith(fd, check, gate.validate), check, &gate)
+	})
+	if err != nil && !entered && job.found {
+		return errors.Join(errWakeStay, err)
+	}
+
+	return err
+}
+
 func sgTransport(fd int, check func() error, writes *bool) exchange {
+	return sgTransportWith(fd, check, func(out bool, cdb [16]byte, data []byte) error {
+		return validateCommand(out, cdb, data, writes != nil && *writes)
+	})
+}
+
+func sgTransportWith(fd int, check func() error, validate func(bool, [16]byte, []byte) error) exchange {
 	return func(ctx context.Context, out bool, cdb [16]byte, data []byte) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -34,7 +58,7 @@ func sgTransport(fd int, check func() error, writes *bool) exchange {
 			return err
 		}
 
-		if err := validateCommand(out, cdb, data, writes != nil && *writes); err != nil {
+		if err := validate(out, cdb, data); err != nil {
 			return err
 		}
 
