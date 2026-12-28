@@ -1,12 +1,16 @@
-/build/
+# Personal: Bluetooth addresses, pairing keys, copies of the controller's flash
 /private/*
 !/private/README.md
-__pycache__/
+ps5.json
+vader_ns.json
+vader_ns_heard.jsonl
+# Other people's firmware, and anything built
 *.bin
 *.hex
 *.ufw
 *.exe
 *.cpio
+*.lst
 *.log
-ps5.json
-vader_ns*
+/build/
+__pycache__/
