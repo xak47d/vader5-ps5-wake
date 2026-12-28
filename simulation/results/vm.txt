@@ -1,0 +1,142 @@
+## normal
+SIM: ok   pretend controller is plugged in
+SIM: ok   tool reads the versions
+SIM: ok   program before settings is refused
+SIM: ok   settings rehearsal writes nothing
+SIM: ok   settings written, controller back
+SIM: ok   USB setting put back
+SIM: ok   USB port setting put back
+SIM: ok   no protocol violations []
+SIM: RESULT normal: 0 failed
+## normal2
+SIM: ok   pretend controller is plugged in
+SIM: ok   program written, controller back
+SIM: ok   backup restored, controller back
+SIM: ok   USB setting put back
+SIM: ok   USB port setting put back
+SIM: ok   no protocol violations []
+SIM: RESULT normal2: 0 failed
+## power
+SIM: ok   pretend controller is plugged in
+SIM: ok   cable pulled in the middle: tool stops and says so
+SIM: ok   chip does not run a half-written program: rom
+SIM: ok   restored from there, controller starts
+SIM: ok   versions read
+SIM: ok   USB setting put back
+SIM: ok   USB port setting put back
+SIM: ok   no protocol violations []
+SIM: RESULT power: 0 failed
+## power-header
+SIM: ok   pretend controller is plugged in
+SIM: ok   cable pulled in the middle: tool stops and says so
+SIM: ok   chip does not run a half-written program: rom
+SIM: ok   restored from there, controller starts
+SIM: ok   versions read
+SIM: ok   USB setting put back
+SIM: ok   USB port setting put back
+SIM: ok   no protocol violations []
+SIM: RESULT power-header: 0 failed
+## kill
+SIM: ok   pretend controller is plugged in
+SIM: ok   tool killed in the middle
+SIM: ok   restored with the loader still running
+SIM: ok   USB setting put back
+SIM: ok   USB port setting put back
+SIM: ok   no protocol violations []
+SIM: RESULT kill: 0 failed
+## ctrl-c
+SIM: ok   pretend controller is plugged in
+SIM: ok   Ctrl-C and a closed terminal do not stop a write
+SIM: ok   USB setting put back
+SIM: ok   USB port setting put back
+SIM: ok   no protocol violations []
+SIM: RESULT ctrl-c: 0 failed
+## fault
+SIM: ok   pretend controller is plugged in
+SIM: ok   one write fails (refused): repaired and verified
+SIM: ok   one write fails (lost-reply): repaired and verified
+SIM: ok   USB setting put back
+SIM: ok   USB port setting put back
+SIM: ok   no protocol violations []
+SIM: RESULT fault: 0 failed
+## fault2
+SIM: ok   pretend controller is plugged in
+SIM: ok   one write fails (half): repaired and verified
+SIM: ok   one write fails (stuck-bit): repaired and verified
+SIM: ok   USB setting put back
+SIM: ok   USB port setting put back
+SIM: ok   no protocol violations []
+SIM: RESULT fault2: 0 failed
+## missed
+SIM: ok   pretend controller is plugged in
+SIM: ok   update mode missed twice, then written
+SIM: ok   USB setting put back
+SIM: ok   USB port setting put back
+SIM: ok   no protocol violations []
+SIM: RESULT missed: 0 failed
+## never
+SIM: ok   pretend controller is plugged in
+SIM: ok   update mode never comes: stops, nothing written
+SIM: ok   controller is usable afterwards
+SIM: ok   USB setting put back
+SIM: ok   USB port setting put back
+SIM: ok   no protocol violations []
+SIM: RESULT never: 0 failed
+## real
+SIM: ok   pretend controller is plugged in
+SIM: order comes: configured true, 0 requests failed, now rom
+SIM: ok   real way in: rehearsal writes nothing
+SIM: order comes: configured true, 0 requests failed, now rom
+SIM: ok   real way in: settings written
+SIM: update mode asked for 2 times
+SIM: ok   USB setting put back
+SIM: ok   USB port setting put back
+SIM: ok   no protocol violations []
+SIM: RESULT real: 0 failed
+## real2
+SIM: ok   pretend controller is plugged in
+SIM: order comes: configured true, 0 requests failed, now rom
+SIM: ok   real way in: rehearsal writes nothing
+SIM: order comes: configured true, 0 requests failed, now rom
+SIM: ok   real way in: settings written
+SIM: update mode asked for 2 times
+SIM: ok   USB setting put back
+SIM: ok   USB port setting put back
+SIM: ok   no protocol violations []
+SIM: RESULT real2: 0 failed
+## real3
+SIM: ok   pretend controller is plugged in
+SIM: order comes: configured true, 0 requests failed, now rom
+SIM: ok   real way in: rehearsal writes nothing
+SIM: order comes: configured true, 0 requests failed, now rom
+SIM: ok   real way in: settings written
+SIM: order comes: configured true, 0 requests failed, now rom
+SIM: ok   real way in: program written
+SIM: order comes: configured true, 0 requests failed, now rom
+SIM: ok   real way in: backup restored
+SIM: update mode asked for 4 times
+SIM: ok   USB setting put back
+SIM: ok   USB port setting put back
+SIM: ok   no protocol violations []
+SIM: RESULT real3: 0 failed
+## backup
+SIM: ok   pretend controller is plugged in
+SIM: order comes: configured true, 0 requests failed, now rom
+SIM: ok   backup saved, controller back
+SIM: ok   update mode asked for 1 times
+SIM: ok   backup writes nothing
+SIM: ok   an existing backup is never overwritten
+SIM: ok   USB setting put back
+SIM: ok   USB port setting put back
+SIM: ok   no protocol violations []
+SIM: RESULT backup: 0 failed
+## backup2
+SIM: ok   pretend controller is plugged in
+SIM: ok   backup saved, controller back
+SIM: ok   update mode asked for 3 times
+SIM: ok   backup writes nothing
+SIM: ok   an existing backup is never overwritten
+SIM: ok   USB setting put back
+SIM: ok   USB port setting put back
+SIM: ok   no protocol violations []
+SIM: RESULT backup2: 0 failed
